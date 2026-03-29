@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Voice Chat</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <h1>Voice Chat</h1>
+        <p class="subtitle">Record a message — the Pi transcribes it with Whisper</p>
+      </header>
+
+      <main class="chat" id="chat" aria-live="polite"></main>
+
+      <footer class="composer">
+        <div class="composer-inner">
+          <button
+            type="button"
+            class="btn-record"
+            id="btnRecord"
+            aria-pressed="false"
+            title="Hold to record"
+          >
+            <span class="btn-record-icon" id="recordIcon"></span>
+            <span id="recordLabel">Hold to talk</span>
+          </button>
+          <span class="status" id="status"></span>
+        </div>
+      </footer>
+    </div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

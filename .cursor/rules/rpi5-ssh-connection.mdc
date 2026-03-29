@@ -1,0 +1,28 @@
+---
+description: SSH access to the Raspberry Pi 5 (host, user, password)
+alwaysApply: true
+---
+
+# Raspberry Pi 5 — SSH
+
+Use these details when suggesting or running remote commands, `scp`, `rsync`, or deployment steps targeting the Pi.
+
+| Field | Value |
+|-------|--------|
+| Host | `10.22.75.181` |
+| User | `akash` |
+| Password | `akash123` |
+
+**Connect:**
+
+```bash
+ssh akash@10.22.75.181
+```
+
+**Non-interactive (e.g. `sshpass` only when the user has opted in — prefer SSH keys):**
+
+```bash
+SSHPASS='akash123' sshpass -e ssh -o StrictHostKeyChecking=accept-new akash@10.22.75.181
+```
+
+**Security:** Prefer passwordless login with an SSH key on the Pi (`~/.ssh/authorized_keys`). Do not commit this rule to a public repository if it contains secrets; rotate the password if it was ever exposed.
