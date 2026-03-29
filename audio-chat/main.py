@@ -25,6 +25,13 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE = os.environ.get("WHISPER_COMPUTE", "int8")
 
+# Decode all audio as this language (default English). Skips multilingual auto-detection.
+WHISPER_LANGUAGE = (os.environ.get("WHISPER_LANGUAGE", "en").strip().lower() or "en")
+WHISPER_INITIAL_PROMPT = os.environ.get(
+    "WHISPER_INITIAL_PROMPT",
+    "Clear conversational English.",
+)
+
 _model = None
 
 
@@ -73,7 +80,11 @@ app.add_middleware(
 @app.get("/api/health")
 async def health():
     ok = _model is not None
-    return {"ok": ok, "model": WHISPER_MODEL}
+    return {
+        "ok": ok,
+        "model": WHISPER_MODEL,
+        "language": WHISPER_LANGUAGE,
+    }
 
 
 @app.post("/api/transcribe")
@@ -91,10 +102,12 @@ async def transcribe(audio: UploadFile = File(...)):
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
             tmp.write(data)
             tmp.flush()
-            segments, info = model.transcribe(
+            segments, _info = model.transcribe(
                 tmp.name,
                 beam_size=5,
                 vad_filter=True,
+                language=WHISPER_LANGUAGE,
+                initial_prompt=WHISPER_INITIAL_PROMPT,
             )
             parts = [s.text.strip() for s in segments if s.text.strip()]
             text = " ".join(parts).strip()
@@ -105,7 +118,7 @@ async def transcribe(audio: UploadFile = File(...)):
     return JSONResponse(
         {
             "text": text,
-            "language": getattr(info, "language", None),
+            "language": WHISPER_LANGUAGE,
         }
     )
 
