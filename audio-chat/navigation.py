@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 
 ROBOT_SPEED_MPS = float(os.environ.get("ROBOT_SPEED_MPS", "1.0"))
 TURN_90_MS = int(os.environ.get("TURN_90_MS", "700"))
-PIXELS_PER_METER = 48.0
-ORIGIN_PX = (36.0, 52.0)
+PIXELS_PER_METER = 52.0
+ORIGIN_PX = (28.0, 36.0)
 
 STATE_PATH = Path(__file__).resolve().parent / "data" / "robot_state.json"
 
@@ -59,26 +59,57 @@ def _rotate(face: tuple[int, int], cmd: str) -> tuple[int, int]:
     return face
 
 
-# Undirected graph: room -> (neighbor, length_m). Five rooms, corridors along edges.
-# Layout (roughly):  [A]---[B]---[C]
-#                        |
-#                      [D]---[E]
+# Undirected graph: room -> (neighbor, length_m). Weights ≈ Euclidean between room centers
+# (used for drive time). Topology matches the drawn floor plan.
 GRAPH: dict[str, list[tuple[str, float]]] = {
-    "A": [("B", 3.0)],
-    "B": [("A", 3.0), ("C", 3.0), ("D", 3.0)],
-    "C": [("B", 3.0)],
-    "D": [("B", 3.0), ("E", 3.0)],
+    "A": [("B", 2.6)],
+    "B": [("A", 2.6), ("C", 2.85), ("D", 6.2)],
+    "C": [("B", 2.85)],
+    "D": [("B", 6.2), ("E", 3.0)],
     "E": [("D", 3.0)],
 }
 
-# Room center positions in meters (x right, y down)
-POS_M: dict[str, tuple[float, float]] = {
-    "A": (1.5, 2.0),
-    "B": (4.5, 2.0),
-    "C": (7.5, 2.0),
-    "D": (4.5, 5.0),
-    "E": (7.5, 5.0),
+# Room footprints in meters: axis-aligned (x0, y0, x1, y1), y grows downward on screen.
+ROOM_RECTS_M: dict[str, tuple[float, float, float, float]] = {
+    "A": (0.15, 0.45, 2.15, 2.28),
+    "B": (2.38, 0.45, 5.12, 2.28),
+    "C": (5.35, 0.45, 7.95, 2.28),
+    "D": (1.95, 6.78, 4.92, 8.45),
+    "E": (5.08, 6.78, 7.95, 8.45),
 }
+
+# Corridor slabs (floor), same tuple format — hallways robots use between rooms.
+CORRIDOR_RECTS_M: list[tuple[float, float, float, float]] = [
+    (0.15, 2.28, 7.95, 3.42),  # main east–west spine under A–B–C
+    (3.28, 3.42, 4.52, 5.95),  # north–south leg under B
+    (1.85, 5.95, 7.95, 6.78),  # lower east–west serving D and E
+]
+
+# Door openings: threshold segments in meters + style for drawing (double = pair of leaves).
+DOOR_SEGMENTS_M: list[dict[str, Any]] = [
+    # Room → main spine
+    {"x0": 0.85, "y0": 2.28, "x1": 1.45, "y1": 2.28, "kind": "single"},
+    {"x0": 3.55, "y0": 2.28, "x1": 4.35, "y1": 2.28, "kind": "double"},
+    {"x0": 6.15, "y0": 2.28, "x1": 7.05, "y1": 2.28, "kind": "double"},
+    # Main spine → vertical leg (under B)
+    {"x0": 3.55, "y0": 3.42, "x1": 4.25, "y1": 3.42, "kind": "double"},
+    # Vertical leg → lower hall
+    {"x0": 3.75, "y0": 5.95, "x1": 4.05, "y1": 5.95, "kind": "single"},
+    # Lower hall → rooms D / E
+    {"x0": 2.85, "y0": 6.78, "x1": 4.55, "y1": 6.78, "kind": "double"},
+    {"x0": 5.35, "y0": 6.78, "x1": 7.35, "y1": 6.78, "kind": "double"},
+    # Interior opening between D and E
+    {"x0": 4.92, "y0": 7.55, "x1": 5.08, "y1": 7.55, "kind": "double"},
+]
+
+
+def _room_center_m(rid: str) -> tuple[float, float]:
+    x0, y0, x1, y1 = ROOM_RECTS_M[rid]
+    return (x0 + x1) / 2, (y0 + y1) / 2
+
+
+# Room centers for routing and robot pose (graph nodes).
+POS_M: dict[str, tuple[float, float]] = {rid: _room_center_m(rid) for rid in ROOM_RECTS_M}
 
 ROOM_IDS = frozenset(GRAPH.keys())
 
@@ -190,36 +221,53 @@ def _unit_dir(v: tuple[float, float]) -> tuple[int, int]:
     return (0, 1 if y > 0 else -1)
 
 
-def _corridor_edges_px() -> list[dict[str, float]]:
-    seen: set[tuple[str, str]] = set()
-    out: list[dict[str, float]] = []
-    for a, nbrs in GRAPH.items():
-        for b, _w in nbrs:
-            key = tuple(sorted((a, b)))
-            if key in seen:
-                continue
-            seen.add(key)
-            x0, y0 = world_to_px(*POS_M[a])
-            x1, y1 = world_to_px(*POS_M[b])
-            out.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1})
+def _rect_px(
+    x0: float, y0: float, x1: float, y1: float
+) -> dict[str, float]:
+    px0, py0 = world_to_px(x0, y0)
+    px1, py1 = world_to_px(x1, y1)
+    x_lo, x_hi = min(px0, px1), max(px0, px1)
+    y_lo, y_hi = min(py0, py1), max(py0, py1)
+    return {"x": x_lo, "y": y_lo, "w": x_hi - x_lo, "h": y_hi - y_lo}
+
+
+def _corridor_rects_px() -> list[dict[str, float]]:
+    return [_rect_px(*r) for r in CORRIDOR_RECTS_M]
+
+
+def _door_segments_px() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for d in DOOR_SEGMENTS_M:
+        x0, y0 = world_to_px(float(d["x0"]), float(d["y0"]))
+        x1, y1 = world_to_px(float(d["x1"]), float(d["y1"]))
+        kind = d.get("kind", "single")
+        if kind not in ("single", "double"):
+            kind = "single"
+        out.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "kind": kind})
     return out
 
 
-def _door_points_px() -> list[dict[str, float]]:
-    seen: set[tuple[str, str]] = set()
-    out: list[dict[str, float]] = []
-    for a, nbrs in GRAPH.items():
-        for b, _w in nbrs:
-            key = tuple(sorted((a, b)))
-            if key in seen:
-                continue
-            seen.add(key)
-            ax, ay = POS_M[a]
-            bx, by = POS_M[b]
-            mx, my = (ax + bx) / 2, (ay + by) / 2
-            px, py = world_to_px(mx, my)
-            out.append({"x": px, "y": py})
-    return out
+def _layout_bounds_px() -> tuple[float, float, float, float]:
+    """min x, min y, max x, max y in canvas pixels for all geometry."""
+    pts: list[tuple[float, float]] = []
+    for x0, y0, x1, y1 in ROOM_RECTS_M.values():
+        pts.append(world_to_px(x0, y0))
+        pts.append(world_to_px(x1, y1))
+    for x0, y0, x1, y1 in CORRIDOR_RECTS_M:
+        pts.append(world_to_px(x0, y0))
+        pts.append(world_to_px(x1, y1))
+    for d in DOOR_SEGMENTS_M:
+        pts.append(world_to_px(float(d["x0"]), float(d["y0"])))
+        pts.append(world_to_px(float(d["x1"]), float(d["y1"])))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    pad = 28.0
+    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+
+
+def _canvas_size() -> tuple[int, int]:
+    x0, y0, x1, y1 = _layout_bounds_px()
+    return max(320, int(round(x1 - x0))), max(280, int(round(y1 - y0)))
 
 
 def _sim_base(
@@ -230,11 +278,13 @@ def _sim_base(
     heading_end: float | None,
     segments: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    cw, ch = _canvas_size()
     d: dict[str, Any] = {
         "scale_px_per_m": PIXELS_PER_METER,
+        "canvas": {"width": cw, "height": ch},
         "rooms": _room_rects_px(),
-        "corridors": _corridor_edges_px(),
-        "doors": _door_points_px(),
+        "corridor_rects": _corridor_rects_px(),
+        "door_segments": _door_segments_px(),
         "segments": segments,
         "path_rooms": path_rooms,
         "robot_start": {"x": robot_start_px[0], "y": robot_start_px[1]},
@@ -356,21 +406,10 @@ def plan_route(
 
 
 def _room_rects_px() -> list[dict[str, Any]]:
-    out = []
-    w_m, h_m = 2.2, 2.0
-    for rid, (cx, cy) in POS_M.items():
-        x0 = cx - w_m / 2
-        y0 = cy - h_m / 2
-        x, y = world_to_px(x0, y0)
-        out.append(
-            {
-                "id": rid,
-                "x": x,
-                "y": y,
-                "w": w_m * PIXELS_PER_METER,
-                "h": h_m * PIXELS_PER_METER,
-            }
-        )
+    out: list[dict[str, Any]] = []
+    for rid, (xa, ya, xb, yb) in ROOM_RECTS_M.items():
+        r = _rect_px(xa, ya, xb, yb)
+        out.append({"id": rid, **r})
     return out
 
 

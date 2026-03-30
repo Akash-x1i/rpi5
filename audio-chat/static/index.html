@@ -4,16 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Voice Chat</title>
-    <link rel="stylesheet" href="/static/style.css" />
+    <link rel="stylesheet" href="/static/style.css?v=20260329" />
   </head>
   <body>
     <div class="app">
       <header class="header">
         <h1>Voice Chat</h1>
         <p class="subtitle">
-          Hold to speak — five-room floor plan with corridors and doors; room-to-room moves use
-          shortest path at 1 m/s. Sim and hardware run together; pose is saved on the Pi after
-          each step.
+          Hold to speak — chat uses the left half of the screen; the live floor plan uses the
+          right half on wide layouts. Five rooms, halls, and multiple doors; navigation at 1 m/s.
+          Sim and hardware run together; pose is saved on the Pi after each step.
         </p>
       </header>
 
@@ -23,9 +23,12 @@
         </div>
         <aside class="sim-column">
           <h2 class="sim-title">Floor plan</h2>
-          <canvas id="simCanvas" width="440" height="380" aria-label="Robot simulation"></canvas>
+          <div class="sim-canvas-wrap">
+            <canvas id="simCanvas" width="480" height="420" aria-label="Robot simulation"></canvas>
+          </div>
           <p class="sim-legend">
-            A—B—C (top), B—D—E (branch) · corridors · door markers · green arrow = heading
+            Rooms open onto the main hall; branch and lower hall reach D and E. Double lines =
+            paired doors. Green arrow = robot heading.
           </p>
         </aside>
       </div>
@@ -58,6 +61,6 @@
         </div>
       </footer>
     </div>
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=20260329"></script>
   </body>
 </html>

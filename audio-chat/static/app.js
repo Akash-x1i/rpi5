@@ -8,6 +8,73 @@
   const simCanvas = document.getElementById("simCanvas");
   const simCtx = simCanvas ? simCanvas.getContext("2d") : null;
 
+  /** Matches navigation.py geometry when API omits layers (cached static / old Pi). */
+  const FLOOR_FALLBACK = {
+    canvas: { width: 462, height: 472 },
+    corridor_rects: [
+      { x: 35.8, y: 154.56, w: 405.6, h: 59.28 },
+      { x: 198.56, y: 213.84, w: 64.48, h: 131.56 },
+      { x: 124.2, y: 345.4, w: 317.2, h: 43.16 },
+    ],
+    door_segments: [
+      { x0: 72.2, y0: 154.56, x1: 103.4, y1: 154.56, kind: "single" },
+      { x0: 212.6, y0: 154.56, x1: 254.2, y1: 154.56, kind: "double" },
+      { x0: 347.8, y0: 154.56, x1: 394.6, y1: 154.56, kind: "double" },
+      { x0: 212.6, y0: 213.84, x1: 249.0, y1: 213.84, kind: "double" },
+      { x0: 223.0, y0: 345.4, x1: 238.6, y1: 345.4, kind: "single" },
+      { x0: 176.2, y0: 388.56, x1: 264.6, y1: 388.56, kind: "double" },
+      { x0: 306.2, y0: 388.56, x1: 410.2, y1: 388.56, kind: "double" },
+      { x0: 283.84, y0: 428.6, x1: 292.16, y1: 428.6, kind: "double" },
+    ],
+  };
+
+  function augmentSimForDrawing(sim) {
+    if (!sim) return sim;
+    var missCorr =
+      (!sim.corridor_rects || !sim.corridor_rects.length) &&
+      (!sim.corridors || !sim.corridors.length);
+    var missDoors =
+      (!sim.door_segments || !sim.door_segments.length) &&
+      (!sim.doors || !sim.doors.length);
+    var missCanvas = !sim.canvas || !(sim.canvas.width > 0);
+    if (!missCorr && !missDoors && !missCanvas) return sim;
+    var o = Object.assign({}, sim);
+    if (missCorr) {
+      o.corridor_rects = FLOOR_FALLBACK.corridor_rects.map(function (r) {
+        return { x: r.x, y: r.y, w: r.w, h: r.h };
+      });
+    }
+    if (missDoors) {
+      o.door_segments = FLOOR_FALLBACK.door_segments.map(function (d) {
+        return Object.assign({}, d);
+      });
+    }
+    if (missCanvas) {
+      o.canvas = Object.assign({}, FLOOR_FALLBACK.canvas);
+    }
+    return o;
+  }
+
+  function fitCanvasToContainer() {
+    var wrap = document.querySelector(".sim-canvas-wrap");
+    if (!wrap || !simCanvas) return;
+    var cw = simCanvas.width;
+    var ch = simCanvas.height;
+    if (!cw || !ch) return;
+    var ar = cw / ch;
+    var rw = wrap.clientWidth;
+    var rh = wrap.clientHeight;
+    if (rw <= 0 || rh <= 0) return;
+    var tw = rw;
+    var th = tw / ar;
+    if (th > rh) {
+      th = rh;
+      tw = th * ar;
+    }
+    simCanvas.style.width = Math.floor(tw) + "px";
+    simCanvas.style.height = Math.floor(th) + "px";
+  }
+
   let mediaRecorder = null;
   let chunks = [];
   let stream = null;
@@ -55,45 +122,131 @@
     });
   }
 
+  function applyCanvasFromSim(sim) {
+    if (!simCanvas || !sim) return;
+    var c = sim.canvas;
+    if (c && c.width > 0 && c.height > 0) {
+      if (simCanvas.width !== c.width || simCanvas.height !== c.height) {
+        simCanvas.width = c.width;
+        simCanvas.height = c.height;
+      }
+    }
+  }
+
+  function drawDoorSegments(ctx, segments) {
+    (segments || []).forEach(function (d) {
+      var x0 = d.x0;
+      var y0 = d.y0;
+      var x1 = d.x1;
+      var y1 = d.y1;
+      var kind = d.kind === "double" ? "double" : "single";
+      var dx = x1 - x0;
+      var dy = y1 - y0;
+      var len = Math.hypot(dx, dy) || 1;
+      var horiz = Math.abs(dy) <= Math.abs(dx) * 0.15;
+      ctx.strokeStyle = "#1e2d3d";
+      ctx.lineWidth = 9;
+      ctx.lineCap = "butt";
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      ctx.fillStyle = "#6e5438";
+      ctx.strokeStyle = "#3d2e1f";
+      ctx.lineWidth = 1;
+      var dep = 8;
+      if (horiz) {
+        var lo = Math.min(x0, x1);
+        var hi = Math.max(x0, x1);
+        var y = (y0 + y1) / 2;
+        if (kind === "double") {
+          var mid = (lo + hi) / 2;
+          ctx.fillRect(lo + 1, y - dep / 2, mid - lo - 2, dep);
+          ctx.strokeRect(lo + 1, y - dep / 2, mid - lo - 2, dep);
+          ctx.fillRect(mid + 1, y - dep / 2, hi - mid - 2, dep);
+          ctx.strokeRect(mid + 1, y - dep / 2, hi - mid - 2, dep);
+        } else {
+          var pad = len * 0.12;
+          ctx.fillRect(lo + pad, y - dep / 2, len - 2 * pad, dep);
+          ctx.strokeRect(lo + pad, y - dep / 2, len - 2 * pad, dep);
+        }
+      } else {
+        var x = (x0 + x1) / 2;
+        var lo = Math.min(y0, y1);
+        var hi = Math.max(y0, y1);
+        if (kind === "double") {
+          var mid = (lo + hi) / 2;
+          ctx.fillRect(x - dep / 2, lo + 1, dep, mid - lo - 2);
+          ctx.strokeRect(x - dep / 2, lo + 1, dep, mid - lo - 2);
+          ctx.fillRect(x - dep / 2, mid + 1, dep, hi - mid - 2);
+          ctx.strokeRect(x - dep / 2, mid + 1, dep, hi - mid - 2);
+        } else {
+          var pad2 = len * 0.12;
+          ctx.fillRect(x - dep / 2, lo + pad2, dep, len - 2 * pad2);
+          ctx.strokeRect(x - dep / 2, lo + pad2, dep, len - 2 * pad2);
+        }
+      }
+    });
+  }
+
   function drawSimulationFrame(sim, rx, ry, headingDeg) {
     if (!simCtx || !simCanvas || !sim) return;
-    const w = simCanvas.width;
-    const h = simCanvas.height;
-    simCtx.fillStyle = "#0a0e14";
+    var dsim = augmentSimForDrawing(sim);
+    applyCanvasFromSim(dsim);
+    var w = simCanvas.width;
+    var h = simCanvas.height;
+    simCtx.fillStyle = "#0c1218";
     simCtx.fillRect(0, 0, w, h);
-    simCtx.lineWidth = 10;
-    simCtx.lineCap = "round";
-    simCtx.strokeStyle = "#1a2332";
-    (sim.corridors || []).forEach(function (c) {
-      simCtx.beginPath();
-      simCtx.moveTo(c.x0, c.y0);
-      simCtx.lineTo(c.x1, c.y1);
-      simCtx.stroke();
-    });
-    simCtx.strokeStyle = "#2d3a4d";
-    simCtx.lineWidth = 2;
-    (sim.rooms || []).forEach(function (r) {
-      simCtx.strokeRect(r.x, r.y, r.w, r.h);
-      simCtx.fillStyle = "#8b9cb3";
-      simCtx.font = "14px system-ui,Segoe UI,sans-serif";
-      simCtx.fillText(r.id, r.x + 8, r.y + 22);
-    });
-    (sim.doors || []).forEach(function (d) {
-      const s = 9;
-      simCtx.fillStyle = "#c4a35a";
-      simCtx.fillRect(d.x - s / 2, d.y - s / 2, s, s);
-      simCtx.strokeStyle = "#8b7355";
+    if (dsim.corridor_rects && dsim.corridor_rects.length) {
+      simCtx.fillStyle = "#1a2838";
+      simCtx.strokeStyle = "#2a3d52";
       simCtx.lineWidth = 1;
-      simCtx.strokeRect(d.x - s / 2, d.y - s / 2, s, s);
+      dsim.corridor_rects.forEach(function (cr) {
+        simCtx.fillRect(cr.x, cr.y, cr.w, cr.h);
+        simCtx.strokeRect(cr.x, cr.y, cr.w, cr.h);
+      });
+    } else {
+      simCtx.lineWidth = 10;
+      simCtx.lineCap = "round";
+      simCtx.strokeStyle = "#1a2332";
+      (dsim.corridors || []).forEach(function (c) {
+        simCtx.beginPath();
+        simCtx.moveTo(c.x0, c.y0);
+        simCtx.lineTo(c.x1, c.y1);
+        simCtx.stroke();
+      });
+    }
+    (dsim.rooms || []).forEach(function (r) {
+      simCtx.fillStyle = "#222e40";
+      simCtx.fillRect(r.x, r.y, r.w, r.h);
+      simCtx.strokeStyle = "#5a6d82";
+      simCtx.lineWidth = 3;
+      simCtx.strokeRect(r.x, r.y, r.w, r.h);
+      simCtx.fillStyle = "#b8c5d6";
+      simCtx.font = "600 15px system-ui,Segoe UI,sans-serif";
+      simCtx.fillText(r.id, r.x + 10, r.y + 26);
     });
-    const pathRooms = sim.path_rooms || [];
+    if (dsim.door_segments && dsim.door_segments.length) {
+      drawDoorSegments(simCtx, dsim.door_segments);
+    } else {
+      (dsim.doors || []).forEach(function (d) {
+        var s = 9;
+        simCtx.fillStyle = "#c4a35a";
+        simCtx.fillRect(d.x - s / 2, d.y - s / 2, s, s);
+        simCtx.strokeStyle = "#8b7355";
+        simCtx.lineWidth = 1;
+        simCtx.strokeRect(d.x - s / 2, d.y - s / 2, s, s);
+      });
+    }
+    const pathRooms = dsim.path_rooms || [];
     if (pathRooms.length > 1) {
       simCtx.setLineDash([6, 6]);
-      simCtx.strokeStyle = "#3d5a80";
+      simCtx.strokeStyle = "#5b8abf";
+      simCtx.lineWidth = 2;
       simCtx.beginPath();
       let first = true;
       pathRooms.forEach(function (rid) {
-        const room = (sim.rooms || []).find(function (x) {
+        const room = (dsim.rooms || []).find(function (x) {
           return x.id === rid;
         });
         if (!room) return;
@@ -146,6 +299,7 @@
     let y = rs.y;
     let heading = sim.heading_start_deg || 0;
     drawSimulationFrame(sim, x, y, heading);
+    requestAnimationFrame(fitCanvasToContainer);
     const segs = sim.segments || [];
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
@@ -225,6 +379,7 @@
         fresh.robot_start.y,
         fresh.heading_start_deg || 0
       );
+      requestAnimationFrame(fitCanvasToContainer);
     } catch (e2) {}
   }
 
@@ -239,6 +394,7 @@
         sim.heading_start_deg || 0
       );
     } catch (e) {}
+    requestAnimationFrame(fitCanvasToContainer);
   }
 
   function detailToString(detail) {
@@ -344,6 +500,13 @@
 
   showEmptyHint();
   loadFloorplan();
+
+  var simWrapEl = document.querySelector(".sim-canvas-wrap");
+  if (simWrapEl && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(function () {
+      fitCanvasToContainer();
+    }).observe(simWrapEl);
+  }
 
   async function startRecording() {
     if (recording) return;

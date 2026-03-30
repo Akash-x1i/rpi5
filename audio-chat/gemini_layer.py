@@ -43,7 +43,7 @@ MOTOR / MODE (use these exact strings):
 SERVO (5 chars: S + servo number 1-6 + three-digit angle 000-180):
 - S1090 = servo 1 at 90°, S2060 = servo 2 at 60°, S1005 = servo 1 at 5°
 
-Known floor plan: five rooms A, B, C, D, E. Corridors connect A—B—C in a row; from B a corridor goes south to D; from D a corridor goes east to E (T-shaped layout). Doors sit along those corridors. The robot’s current room is given in the input.
+Known floor plan: five rooms A, B, C, D, E. A—B—C sit along one side and each opens with a door onto a main east–west corridor; from that hall a branch runs south from the B area to a lower corridor that serves D and E; D and E also connect to that lower hall and share an interior door pair between them. The robot’s current room is given in the input.
 
 Input JSON fields:
 - "transcript": string (user speech as text)

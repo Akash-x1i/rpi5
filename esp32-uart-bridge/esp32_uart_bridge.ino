@@ -15,6 +15,7 @@
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
 #include <WiFi.h>
+#include <esp_task_wdt.h>
 
 #include "wifi_secrets.h"
 
@@ -26,6 +27,7 @@ static const int PIN_RX2 = 16;
 static const int PIN_TX2 = 17;
 static const uint32_t ARDUINO_BAUD = 9600;
 static const uint32_t MAX_DELAY_MS = 300000;
+/** Parsed on heap — do not put DynamicJsonDocument(JSON_CAPACITY) on async_tcp stack (tiny stack). */
 static const size_t JSON_CAPACITY = 8192;
 
 AsyncWebServer server(80);
@@ -33,14 +35,17 @@ AsyncWebServer server(80);
 static SemaphoreHandle_t s_executeMutex;
 
 static void delayWithYield(uint32_t ms) {
-  const uint32_t chunk = 250;
+  /* Short slices + WDT reset: async_tcp must not block > TWDT timeout (~5s default). */
+  const uint32_t chunk = 80;
   while (ms > chunk) {
     delay(chunk);
     ms -= chunk;
+    esp_task_wdt_reset();
     yield();
   }
   if (ms > 0) {
     delay(ms);
+    esp_task_wdt_reset();
   }
 }
 
@@ -60,20 +65,29 @@ static void upper5(char *s) {
 }
 
 static String runStepsJson(const String &jsonBody) {
-  DynamicJsonDocument doc(JSON_CAPACITY);
-  DeserializationError err = deserializeJson(doc, jsonBody);
+  auto *doc = new DynamicJsonDocument(JSON_CAPACITY);
+  if (!doc) {
+    return String("{\"ok\":false,\"error\":\"oom\"}");
+  }
+  DeserializationError err = deserializeJson(*doc, jsonBody);
   if (err) {
+    delete doc;
     return String("{\"ok\":false,\"error\":\"invalid json\"}");
   }
 
-  JsonArray steps = doc["steps"].as<JsonArray>();
+  JsonArray steps = (*doc)["steps"].as<JsonArray>();
   if (steps.isNull()) {
+    delete doc;
     return String("{\"ok\":false,\"error\":\"missing steps\"}");
   }
 
-  DynamicJsonDocument out(4096);
-  out["ok"] = true;
-  JsonArray log = out.createNestedArray("log");
+  auto *out = new DynamicJsonDocument(4096);
+  if (!out) {
+    delete doc;
+    return String("{\"ok\":false,\"error\":\"oom\"}");
+  }
+  (*out)["ok"] = true;
+  JsonArray log = out->createNestedArray("log");
 
   for (size_t i = 0; i < steps.size(); i++) {
     JsonObject st = steps[i];
@@ -103,7 +117,9 @@ static String runStepsJson(const String &jsonBody) {
   }
 
   String response;
-  serializeJson(out, response);
+  serializeJson(*out, response);
+  delete out;
+  delete doc;
   return response;
 }
 
