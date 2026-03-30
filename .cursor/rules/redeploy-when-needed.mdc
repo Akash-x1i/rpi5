@@ -1,0 +1,28 @@
+---
+description: Redeploy audio-chat to Raspberry Pi after deployable code or config changes
+alwaysApply: true
+---
+
+# Redeploy when needed
+
+When you change anything under **`audio-chat/`** that affects the running app (Python, `static/`, `requirements.txt`, `.env` keys the server reads), **redeploy to the Pi** in the same session—do not only tell the user how.
+
+## What to sync
+
+- Path: `audio-chat/` → `akash@<PI_HOST>:~/audio-chat/`
+- Exclude: `.venv`, `__pycache__` (use `rsync --exclude`).
+
+## After rsync (on the Pi via SSH)
+
+1. `cd ~/audio-chat && .venv/bin/pip install -r requirements.txt` when dependencies changed.
+2. Restart: `pkill -f 'uvicorn main:app' 2>/dev/null; sleep 1` then start with `nohup env PORT=8765 WHISPER_MODEL=tiny ./run.sh >> /tmp/audio-chat.log 2>&1 &` (adjust `PORT` / env if the project uses others, e.g. `WIFI_BRIDGE_URL` from `.env` is loaded by the app).
+3. Confirm: `curl -s http://127.0.0.1:8765/api/health`
+
+## When **not** required
+
+- Edits only to **`esp32-uart-bridge/`** or **`arduCar/`** with no Pi server change—flash Arduino/ESP32 separately; no `audio-chat` rsync unless the user asks.
+- Purely local docs or `.cursor` rules with no runtime impact.
+
+## Secrets
+
+- Do not put SSH passwords or API keys in rules or commit `.env`. Use existing SSH keys or the user’s interactive auth when running deploy commands.

@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+arduCar/arduCar.ino
+data/robot_state.json
+data/*.tmp

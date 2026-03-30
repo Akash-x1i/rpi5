@@ -10,13 +10,40 @@
     <div class="app">
       <header class="header">
         <h1>Voice Chat</h1>
-        <p class="subtitle">English only — hold the button, speak, release to transcribe</p>
+        <p class="subtitle">
+          Hold to speak — five-room floor plan with corridors and doors; room-to-room moves use
+          shortest path at 1 m/s. Sim and hardware run together; pose is saved on the Pi after
+          each step.
+        </p>
       </header>
 
-      <main class="chat" id="chat" aria-live="polite"></main>
+      <div class="main-split">
+        <div class="chat-column">
+          <main class="chat" id="chat" aria-live="polite"></main>
+        </div>
+        <aside class="sim-column">
+          <h2 class="sim-title">Floor plan</h2>
+          <canvas id="simCanvas" width="440" height="380" aria-label="Robot simulation"></canvas>
+          <p class="sim-legend">
+            A—B—C (top), B—D—E (branch) · corridors · door markers · green arrow = heading
+          </p>
+        </aside>
+      </div>
 
       <footer class="composer">
+        <label class="toggle-row" title="When on, wheel moves end with STOP after your steps">
+          <input type="checkbox" id="autoStopToggle" checked />
+          <span class="toggle-label">Auto-stop after steps</span>
+        </label>
         <div class="composer-inner">
+          <button
+            type="button"
+            class="btn-stop"
+            id="btnStop"
+            title="Send STOP to the robot (motors off)"
+          >
+            Stop robot
+          </button>
           <button
             type="button"
             class="btn-record"

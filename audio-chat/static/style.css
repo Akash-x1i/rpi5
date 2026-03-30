@@ -31,12 +31,69 @@ body {
 }
 
 .app {
-  max-width: 560px;
+  max-width: 1100px;
   margin: 0 auto;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
   padding: 0 16px 16px;
+}
+
+.main-split {
+  display: flex;
+  flex: 1;
+  gap: 16px;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.chat-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sim-column {
+  width: 100%;
+  max-width: 400px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  background: var(--surface);
+}
+
+.sim-title {
+  margin: 0 0 10px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+#simCanvas {
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #0a0e14;
+  display: block;
+}
+
+.sim-legend {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+@media (max-width: 800px) {
+  .main-split {
+    flex-direction: column;
+  }
+  .sim-column {
+    max-width: none;
+  }
 }
 
 .header {
@@ -105,6 +162,24 @@ body {
   border-bottom-left-radius: 4px;
 }
 
+.msg.assistant .msg-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.msg.plan {
+  border-left: 3px solid var(--accent);
+}
+
+.msg.plan .plan-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 10px;
+  white-space: pre-line;
+  line-height: 1.4;
+}
+
 .msg.pending {
   color: var(--muted);
   font-style: italic;
@@ -120,11 +195,60 @@ body {
   border-top: 1px solid var(--border);
 }
 
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  font-size: 0.88rem;
+  color: var(--text);
+  user-select: none;
+}
+
+.toggle-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.toggle-label {
+  color: var(--muted);
+}
+
 .composer-inner {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.btn-stop {
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 2px solid var(--danger);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    transform 0.1s;
+}
+
+.btn-stop:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.btn-stop:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-stop:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn-record {

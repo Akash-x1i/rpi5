@@ -10,15 +10,27 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+import asyncio
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import bridge_client
+import gemini_layer
+import navigation
+import uart_executor
+from robot_commands import is_valid_command, normalize_command
+
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
@@ -84,13 +96,74 @@ async def health():
         "ok": ok,
         "model": WHISPER_MODEL,
         "language": WHISPER_LANGUAGE,
+        "gemini_configured": gemini_layer.is_configured(),
+        "gemini_model": gemini_layer.GEMINI_MODEL if gemini_layer.is_configured() else None,
+        "uart_port": uart_executor.UART_PORT,
+        "uart_execute_enabled": uart_executor.is_execution_enabled(),
+        "wifi_bridge_configured": bridge_client.is_bridge_enabled(),
+        "robot_room": navigation.get_state()[0],
+        "robot_can_execute": bridge_client.is_bridge_enabled()
+        or uart_executor.is_execution_enabled(),
     }
 
 
+def _clean_steps(steps: list) -> list[dict]:
+    out: list[dict] = []
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        cmd = normalize_command(str(s.get("command", "")))
+        if not is_valid_command(cmd):
+            continue
+        try:
+            d = int(s.get("delay_ms", 0))
+        except (TypeError, ValueError):
+            d = 0
+        d = max(0, min(d, 300_000))
+        out.append({"command": cmd, "delay_ms": d})
+    return out
+
+
+def _parse_execution_steps(raw_steps: list) -> list[dict]:
+    """Validated steps for hardware; preserves optional state_after for pose checkpoints."""
+    out: list[dict] = []
+    for s in raw_steps:
+        if not isinstance(s, dict):
+            continue
+        cmd = normalize_command(str(s.get("command", "")))
+        if not is_valid_command(cmd):
+            continue
+        try:
+            d = int(s.get("delay_ms", 0))
+        except (TypeError, ValueError):
+            d = 0
+        d = max(0, min(d, 300_000))
+        item: dict = {"command": cmd, "delay_ms": d}
+        sa = s.get("state_after")
+        if isinstance(sa, dict):
+            item["state_after"] = sa
+        out.append(item)
+    return out
+
+
+@app.get("/api/floorplan")
+async def floorplan():
+    return JSONResponse(navigation.idle_simulation())
+
+
+def _form_bool(v: str) -> bool:
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
 @app.post("/api/transcribe")
-async def transcribe(audio: UploadFile = File(...)):
+async def transcribe(
+    audio: UploadFile = File(...),
+    auto_stop: str = Form("1"),
+):
     if not audio.filename:
         raise HTTPException(status_code=400, detail="No audio file")
+
+    auto_stop_after = _form_bool(auto_stop)
 
     suffix = Path(audio.filename).suffix or ".webm"
     data = await audio.read()
@@ -115,12 +188,122 @@ async def transcribe(audio: UploadFile = File(...)):
         log.exception("Transcription failed")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
-    return JSONResponse(
-        {
-            "text": text,
-            "language": WHISPER_LANGUAGE,
-        }
+    gemini_payload = None
+    gemini_error = None
+    if gemini_layer.is_configured() and text.strip():
+        gemini_payload, gemini_error = await asyncio.to_thread(
+            gemini_layer.process_transcript_safe,
+            text,
+            auto_stop_after_steps=auto_stop_after,
+        )
+
+    simulation = navigation.idle_simulation()
+    navigation_end_state: dict | None = None
+    robot_can_execute = (
+        bridge_client.is_bridge_enabled() or uart_executor.is_execution_enabled()
     )
+
+    if gemini_payload and not gemini_error:
+        tr = navigation.normalize_target_room(gemini_payload.get("target_room"))
+        if tr:
+            try:
+                r, face = navigation.get_state()
+                f_tuple = (int(face[0]), int(face[1]))
+                steps, sim, end = navigation.plan_route(
+                    r, f_tuple, tr, auto_stop_after
+                )
+                gemini_payload["steps"] = steps
+                gemini_payload["navigation_target"] = tr
+                if not (gemini_payload.get("summary") or "").strip():
+                    gemini_payload["summary"] = f"Going to room {tr}."
+                simulation = sim
+                navigation_end_state = end
+            except ValueError as e:
+                gemini_payload["navigation_error"] = str(e)
+                gemini_payload["steps"] = []
+
+    body: dict = {
+        "text": text,
+        "language": WHISPER_LANGUAGE,
+        "gemini": gemini_payload,
+        "auto_stop_after_steps": auto_stop_after,
+        "simulation": simulation,
+        "navigation_end_state": navigation_end_state,
+        "robot_can_execute": robot_can_execute,
+    }
+    if gemini_error:
+        body["gemini_error"] = gemini_error
+
+    return JSONResponse(body)
+
+
+@app.post("/api/execute_steps")
+async def execute_steps_endpoint(body: dict = Body(...)):
+    if not bridge_client.is_bridge_enabled() and not uart_executor.is_execution_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Robot control is not enabled. Set WIFI_BRIDGE_URL or UART_EXECUTE=1.",
+        )
+    raw_steps = body.get("steps")
+    if not isinstance(raw_steps, list):
+        raise HTTPException(status_code=400, detail="steps must be a list")
+    exec_steps = _parse_execution_steps(raw_steps)
+    if not exec_steps:
+        return JSONResponse({"ok": True, "log": [], "executed": 0})
+
+    had_per_step_state = any(
+        isinstance(s.get("state_after"), dict) for s in exec_steps
+    )
+    all_logs: list[str] = []
+    for step in exec_steps:
+        one = [{"command": step["command"], "delay_ms": step["delay_ms"]}]
+        log_lines, err = await asyncio.to_thread(
+            bridge_client.try_execute_steps_any, one
+        )
+        if log_lines:
+            all_logs.extend(log_lines)
+        if err:
+            raise HTTPException(status_code=502, detail=err)
+        sa = step.get("state_after")
+        if isinstance(sa, dict):
+            navigation.apply_state_after_dict(sa)
+
+    if not had_per_step_state:
+        nes = body.get("navigation_end_state")
+        if isinstance(nes, dict):
+            room = nes.get("room")
+            fac = nes.get("facing")
+            if (
+                isinstance(room, str)
+                and isinstance(fac, list)
+                and len(fac) == 2
+            ):
+                try:
+                    navigation.set_state(
+                        room, (int(fac[0]), int(fac[1]))
+                    )
+                except (TypeError, ValueError):
+                    pass
+
+    return JSONResponse(
+        {"ok": True, "log": all_logs, "executed": len(exec_steps)}
+    )
+
+
+@app.post("/api/stop_robot")
+async def stop_robot():
+    if not bridge_client.is_bridge_enabled() and not uart_executor.is_execution_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Robot control is not enabled. Set WIFI_BRIDGE_URL or UART_EXECUTE=1.",
+        )
+    log_lines, err = await asyncio.to_thread(
+        bridge_client.try_execute_steps_any,
+        [{"command": "STOPX", "delay_ms": 0}],
+    )
+    if err:
+        raise HTTPException(status_code=502, detail=err)
+    return JSONResponse({"ok": True, "log": log_lines or []})
 
 
 @app.get("/")
