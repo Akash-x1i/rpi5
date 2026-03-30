@@ -122,6 +122,108 @@
     });
   }
 
+  function waitUntil(performanceTime) {
+    return new Promise(function (resolve) {
+      function tick() {
+        if (performance.now() >= performanceTime) resolve();
+        else requestAnimationFrame(tick);
+      }
+      tick();
+    });
+  }
+
+  function segmentsToMotionTimeline(segments) {
+    if (!segments || !segments.length) return [];
+    return segments
+      .map(function (seg) {
+        if (seg.type === "turn") {
+          return {
+            kind: "turn",
+            command: seg.command,
+            duration_ms: seg.duration_ms || 0,
+            uart_index: seg.uart_index,
+          };
+        }
+        if (seg.type === "move") {
+          return {
+            kind: "move",
+            duration_ms: seg.duration_ms || 0,
+            uart_index: seg.uart_index,
+            x0: seg.x0,
+            y0: seg.y0,
+            x1: seg.x1,
+            y1: seg.y1,
+          };
+        }
+        if (seg.type === "stop") {
+          return {
+            kind: "stop",
+            duration_ms: seg.duration_ms || 0,
+            uart_index: seg.uart_index,
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+
+  function buildTimelineFromSteps(steps, sim) {
+    if (!steps || !steps.length) return [];
+    const rs = sim.robot_start || { x: 0, y: 0 };
+    let x = rs.x;
+    let y = rs.y;
+    let heading = sim.heading_start_deg || 0;
+    const scale = sim.scale_px_per_m || 50;
+    const mps =
+      sim.timing && typeof sim.timing.robot_speed_mps === "number"
+        ? sim.timing.robot_speed_mps
+        : 1;
+    const tl = [];
+    for (let ui = 0; ui < steps.length; ui++) {
+      const st = steps[ui];
+      const cmd = (st.command || "").toUpperCase();
+      const d = Math.max(0, parseInt(st.delay_ms, 10) || 0);
+      if (cmd === "TURNL" || cmd === "TURNR") {
+        tl.push({
+          kind: "turn",
+          command: cmd,
+          duration_ms: d,
+          uart_index: ui,
+        });
+        heading += cmd === "TURNR" ? 90 : -90;
+      } else if (cmd === "GOFWD" || cmd === "GOBCK") {
+        const distM = (mps * d) / 1000;
+        const distPx = distM * scale * (cmd === "GOBCK" ? -1 : 1);
+        const rad = (heading * Math.PI) / 180;
+        const x1 = x + distPx * Math.cos(rad);
+        const y1 = y + distPx * Math.sin(rad);
+        tl.push({
+          kind: "move",
+          duration_ms: d,
+          uart_index: ui,
+          x0: x,
+          y0: y,
+          x1: x1,
+          y1: y1,
+        });
+        x = x1;
+        y = y1;
+      } else if (cmd === "STOPX") {
+        tl.push({ kind: "stop", duration_ms: d, uart_index: ui });
+      }
+    }
+    return tl;
+  }
+
+  function motionTimelineForPlayback(sim, voiceSteps) {
+    if (sim.motion_timeline && sim.motion_timeline.length)
+      return sim.motion_timeline;
+    if (sim.segments && sim.segments.length)
+      return segmentsToMotionTimeline(sim.segments);
+    if (voiceSteps && voiceSteps.length) return buildTimelineFromSteps(voiceSteps, sim);
+    return [];
+  }
+
   function applyCanvasFromSim(sim) {
     if (!simCanvas || !sim) return;
     var c = sim.canvas;
@@ -273,18 +375,28 @@
     simCtx.restore();
   }
 
-  async function animateMove(sim, x0, y0, x1, y1, ms, heading) {
-    if (ms <= 0) {
+  function animateMoveClocked(
+    sim,
+    x0,
+    y0,
+    x1,
+    y1,
+    tStart,
+    tEnd,
+    heading
+  ) {
+    const dur = Math.max(0, tEnd - tStart);
+    if (dur <= 0) {
       drawSimulationFrame(sim, x1, y1, heading);
-      return;
+      return Promise.resolve();
     }
-    const t0 = performance.now();
     return new Promise(function (resolve) {
-      function frame(now) {
-        const u = Math.min(1, (now - t0) / ms);
-        const x = x0 + (x1 - x0) * u;
-        const y = y0 + (y1 - y0) * u;
-        drawSimulationFrame(sim, x, y, heading);
+      function frame() {
+        const now = performance.now();
+        const u = Math.min(1, Math.max(0, (now - tStart) / dur));
+        const xa = x0 + (x1 - x0) * u;
+        const ya = y0 + (y1 - y0) * u;
+        drawSimulationFrame(sim, xa, ya, heading);
         if (u < 1) requestAnimationFrame(frame);
         else resolve();
       }
@@ -292,34 +404,45 @@
     });
   }
 
-  async function playSimulation(sim) {
+  /**
+   * Drive the map on a shared wall-clock origin so segment lengths match UART delay_ms.
+   * Run with Promise.all(execRobot, this) where exec uses the same step list in one batch.
+   */
+  async function playSimulationClocked(sim, tWall0, voiceSteps) {
     if (!sim || !simCtx) return;
+    const tl = motionTimelineForPlayback(sim, voiceSteps || []);
     const rs = sim.robot_start || { x: 0, y: 0 };
     let x = rs.x;
     let y = rs.y;
     let heading = sim.heading_start_deg || 0;
     drawSimulationFrame(sim, x, y, heading);
     requestAnimationFrame(fitCanvasToContainer);
-    const segs = sim.segments || [];
-    for (let i = 0; i < segs.length; i++) {
-      const seg = segs[i];
-      if (seg.type === "turn") {
-        await sleep(seg.duration_ms || 0);
-        heading += seg.command === "TURNR" ? 90 : -90;
+    let tCursor = tWall0;
+    for (let i = 0; i < tl.length; i++) {
+      const ev = tl[i];
+      const d = ev.duration_ms || 0;
+      const tStart = tCursor;
+      const tSegEnd = tStart + d;
+      tCursor = tSegEnd;
+      if (ev.kind === "turn") {
+        await waitUntil(tSegEnd);
+        heading += ev.command === "TURNR" ? 90 : -90;
         drawSimulationFrame(sim, x, y, heading);
-      } else if (seg.type === "move") {
-        await animateMove(
+      } else if (ev.kind === "move") {
+        await animateMoveClocked(
           sim,
-          x,
-          y,
-          seg.x1,
-          seg.y1,
-          seg.duration_ms || 0,
+          ev.x0,
+          ev.y0,
+          ev.x1,
+          ev.y1,
+          tStart,
+          tSegEnd,
           heading
         );
-        x = seg.x1;
-        y = seg.y1;
-      } else if (seg.type === "stop") {
+        x = ev.x1;
+        y = ev.y1;
+      } else if (ev.kind === "stop") {
+        await waitUntil(tSegEnd);
         break;
       }
     }
@@ -363,7 +486,11 @@
       }
     }
     try {
-      await Promise.all([execRobot(), playSimulation(sim)]);
+      var tAlign = performance.now();
+      await Promise.all([
+        execRobot(),
+        playSimulationClocked(sim, tAlign, g.steps),
+      ]);
     } catch (e) {
       appendError(
         "Robot run failed (simulation may have finished): " +
@@ -418,10 +545,14 @@
     if (!data.gemini) {
       const div = document.createElement("div");
       div.className = "msg assistant";
+      var loc =
+        data.robot_context && data.robot_context.summary
+          ? " " + data.robot_context.summary
+          : "";
       div.textContent =
         data.text && data.text.trim()
-          ? "Nothing to do for that."
-          : "No speech detected.";
+          ? "Nothing to do for that." + loc
+          : "No speech detected." + loc;
       chat.appendChild(div);
       if (data.uart_error) {
         const ue = document.createElement("div");
@@ -442,6 +573,8 @@
     gm.appendChild(sum);
 
     const metaLines = [];
+    if (data.robot_context && data.robot_context.summary)
+      metaLines.push("Position (before this reply): " + data.robot_context.summary);
     if (g.navigation_target)
       metaLines.push("Route to room " + g.navigation_target);
     if (g.navigation_error) metaLines.push("Map: " + g.navigation_error);

@@ -1,10 +1,11 @@
 """
-Chat-style voice transcription server for Raspberry Pi (faster-whisper).
+Chat-style voice server for Raspberry Pi: Gemini native audio and/or faster-whisper + Gemini planner.
 """
 
 from __future__ import annotations
 
 import logging
+import mimetypes
 import os
 import tempfile
 from contextlib import asynccontextmanager
@@ -91,9 +92,17 @@ app.add_middleware(
 
 @app.get("/api/health")
 async def health():
-    ok = _model is not None
+    engine = gemini_layer.voice_engine_resolved()
+    whisper_ready = _model is not None
+    if engine == "gemini":
+        voice_ok = gemini_layer.is_configured()
+    elif engine == "whisper":
+        voice_ok = whisper_ready
+    else:
+        voice_ok = False
     return {
-        "ok": ok,
+        "ok": voice_ok,
+        "voice_engine": engine,
         "model": WHISPER_MODEL,
         "language": WHISPER_LANGUAGE,
         "gemini_configured": gemini_layer.is_configured(),
@@ -151,6 +160,11 @@ async def floorplan():
     return JSONResponse(navigation.idle_simulation())
 
 
+@app.get("/api/robot_context")
+async def robot_context_endpoint():
+    return JSONResponse(navigation.robot_context())
+
+
 def _form_bool(v: str) -> bool:
     return str(v).strip().lower() in ("1", "true", "yes", "on")
 
@@ -170,32 +184,57 @@ async def transcribe(
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio")
 
-    model = get_model()
-    try:
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-            tmp.write(data)
-            tmp.flush()
-            segments, _info = model.transcribe(
-                tmp.name,
-                beam_size=5,
-                vad_filter=True,
-                language=WHISPER_LANGUAGE,
-                initial_prompt=WHISPER_INITIAL_PROMPT,
-            )
-            parts = [s.text.strip() for s in segments if s.text.strip()]
-            text = " ".join(parts).strip()
-    except Exception as e:
-        log.exception("Transcription failed")
-        raise HTTPException(status_code=500, detail=str(e)) from e
-
+    engine = gemini_layer.voice_engine_resolved()
+    text = ""
     gemini_payload = None
     gemini_error = None
-    if gemini_layer.is_configured() and text.strip():
-        gemini_payload, gemini_error = await asyncio.to_thread(
-            gemini_layer.process_transcript_safe,
-            text,
+
+    if engine == "gemini":
+        mime = (audio.content_type or "").split(";")[0].strip()
+        if not mime or not mime.startswith("audio/"):
+            mime = (
+                mimetypes.guess_type(audio.filename or "")[0] or "audio/webm"
+            )
+        gemini_payload, gemini_error, text = await asyncio.to_thread(
+            gemini_layer.process_audio_safe,
+            data,
+            mime,
             auto_stop_after_steps=auto_stop_after,
         )
+        if gemini_error:
+            gemini_payload = None
+        elif not text and gemini_payload and (gemini_payload.get("summary") or "").strip():
+            text = str(gemini_payload.get("summary") or "").strip()
+    elif engine == "none":
+        raise HTTPException(
+            status_code=503,
+            detail="Voice backend unavailable. Set GEMINI_API_KEY (recommended) or VOICE_ENGINE=whisper.",
+        )
+    else:
+        model = get_model()
+        try:
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+                tmp.write(data)
+                tmp.flush()
+                segments, _info = model.transcribe(
+                    tmp.name,
+                    beam_size=5,
+                    vad_filter=True,
+                    language=WHISPER_LANGUAGE,
+                    initial_prompt=WHISPER_INITIAL_PROMPT,
+                )
+                parts = [s.text.strip() for s in segments if s.text.strip()]
+                text = " ".join(parts).strip()
+        except Exception as e:
+            log.exception("Transcription failed")
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
+        if gemini_layer.is_configured() and text.strip():
+            gemini_payload, gemini_error = await asyncio.to_thread(
+                gemini_layer.process_transcript_safe,
+                text,
+                auto_stop_after_steps=auto_stop_after,
+            )
 
     simulation = navigation.idle_simulation()
     navigation_end_state: dict | None = None
@@ -230,6 +269,7 @@ async def transcribe(
         "simulation": simulation,
         "navigation_end_state": navigation_end_state,
         "robot_can_execute": robot_can_execute,
+        "robot_context": navigation.robot_context(),
     }
     if gemini_error:
         body["gemini_error"] = gemini_error
@@ -254,16 +294,16 @@ async def execute_steps_endpoint(body: dict = Body(...)):
     had_per_step_state = any(
         isinstance(s.get("state_after"), dict) for s in exec_steps
     )
-    all_logs: list[str] = []
+    bridge_steps = [
+        {"command": s["command"], "delay_ms": s["delay_ms"]} for s in exec_steps
+    ]
+    all_logs, err = await asyncio.to_thread(
+        bridge_client.try_execute_steps_any, bridge_steps
+    )
+    if err:
+        raise HTTPException(status_code=502, detail=err)
+
     for step in exec_steps:
-        one = [{"command": step["command"], "delay_ms": step["delay_ms"]}]
-        log_lines, err = await asyncio.to_thread(
-            bridge_client.try_execute_steps_any, one
-        )
-        if log_lines:
-            all_logs.extend(log_lines)
-        if err:
-            raise HTTPException(status_code=502, detail=err)
         sa = step.get("state_after")
         if isinstance(sa, dict):
             navigation.apply_state_after_dict(sa)
@@ -286,7 +326,11 @@ async def execute_steps_endpoint(body: dict = Body(...)):
                     pass
 
     return JSONResponse(
-        {"ok": True, "log": all_logs, "executed": len(exec_steps)}
+        {
+            "ok": True,
+            "log": all_logs or [],
+            "executed": len(exec_steps),
+        }
     )
 
 

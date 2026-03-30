@@ -59,30 +59,29 @@ def _rotate(face: tuple[int, int], cmd: str) -> tuple[int, int]:
     return face
 
 
-# Undirected graph: room -> (neighbor, length_m). Weights ≈ Euclidean between room centers
-# (used for drive time). Topology matches the drawn floor plan.
+# Undirected graph: room id "1".."5" -> (neighbor, length_m). Same layout as before (was A–E).
 GRAPH: dict[str, list[tuple[str, float]]] = {
-    "A": [("B", 2.6)],
-    "B": [("A", 2.6), ("C", 2.85), ("D", 6.2)],
-    "C": [("B", 2.85)],
-    "D": [("B", 6.2), ("E", 3.0)],
-    "E": [("D", 3.0)],
+    "1": [("2", 2.6)],
+    "2": [("1", 2.6), ("3", 2.85), ("4", 6.2)],
+    "3": [("2", 2.85)],
+    "4": [("2", 6.2), ("5", 3.0)],
+    "5": [("4", 3.0)],
 }
 
 # Room footprints in meters: axis-aligned (x0, y0, x1, y1), y grows downward on screen.
 ROOM_RECTS_M: dict[str, tuple[float, float, float, float]] = {
-    "A": (0.15, 0.45, 2.15, 2.28),
-    "B": (2.38, 0.45, 5.12, 2.28),
-    "C": (5.35, 0.45, 7.95, 2.28),
-    "D": (1.95, 6.78, 4.92, 8.45),
-    "E": (5.08, 6.78, 7.95, 8.45),
+    "1": (0.15, 0.45, 2.15, 2.28),
+    "2": (2.38, 0.45, 5.12, 2.28),
+    "3": (5.35, 0.45, 7.95, 2.28),
+    "4": (1.95, 6.78, 4.92, 8.45),
+    "5": (5.08, 6.78, 7.95, 8.45),
 }
 
 # Corridor slabs (floor), same tuple format — hallways robots use between rooms.
 CORRIDOR_RECTS_M: list[tuple[float, float, float, float]] = [
-    (0.15, 2.28, 7.95, 3.42),  # main east–west spine under A–B–C
-    (3.28, 3.42, 4.52, 5.95),  # north–south leg under B
-    (1.85, 5.95, 7.95, 6.78),  # lower east–west serving D and E
+    (0.15, 2.28, 7.95, 3.42),  # main east–west spine under rooms 1–2–3
+    (3.28, 3.42, 4.52, 5.95),  # north–south leg under room 2
+    (1.85, 5.95, 7.95, 6.78),  # lower east–west serving 4 and 5
 ]
 
 # Door openings: threshold segments in meters + style for drawing (double = pair of leaves).
@@ -91,14 +90,14 @@ DOOR_SEGMENTS_M: list[dict[str, Any]] = [
     {"x0": 0.85, "y0": 2.28, "x1": 1.45, "y1": 2.28, "kind": "single"},
     {"x0": 3.55, "y0": 2.28, "x1": 4.35, "y1": 2.28, "kind": "double"},
     {"x0": 6.15, "y0": 2.28, "x1": 7.05, "y1": 2.28, "kind": "double"},
-    # Main spine → vertical leg (under B)
+    # Main spine → vertical leg (under room 2)
     {"x0": 3.55, "y0": 3.42, "x1": 4.25, "y1": 3.42, "kind": "double"},
     # Vertical leg → lower hall
     {"x0": 3.75, "y0": 5.95, "x1": 4.05, "y1": 5.95, "kind": "single"},
-    # Lower hall → rooms D / E
+    # Lower hall → rooms 4 / 5
     {"x0": 2.85, "y0": 6.78, "x1": 4.55, "y1": 6.78, "kind": "double"},
     {"x0": 5.35, "y0": 6.78, "x1": 7.35, "y1": 6.78, "kind": "double"},
-    # Interior opening between D and E
+    # Interior opening between 4 and 5
     {"x0": 4.92, "y0": 7.55, "x1": 5.08, "y1": 7.55, "kind": "double"},
 ]
 
@@ -113,8 +112,27 @@ POS_M: dict[str, tuple[float, float]] = {rid: _room_center_m(rid) for rid in ROO
 
 ROOM_IDS = frozenset(GRAPH.keys())
 
-_current_room: str = "A"
-_current_facing: tuple[int, int] = (1, 0)  # E
+# Old saves / voice still saying "room B" etc.
+LEGACY_LETTER_TO_DIGIT = {"A": "1", "B": "2", "C": "3", "D": "4", "E": "5"}
+
+_current_room: str = "1"
+_current_facing: tuple[int, int] = (1, 0)  # east
+
+
+def _coerce_room_id(value: Any) -> str | None:
+    if isinstance(value, (int, float)) and int(value) == value:
+        n = int(value)
+        if 1 <= n <= 5:
+            return str(n)
+        return None
+    if not isinstance(value, str):
+        return None
+    t = value.strip().upper()
+    if t in ROOM_IDS:
+        return t
+    if len(t) == 1 and t in LEGACY_LETTER_TO_DIGIT:
+        return LEGACY_LETTER_TO_DIGIT[t]
+    return None
 
 
 def _load_persisted_state() -> None:
@@ -125,8 +143,9 @@ def _load_persisted_state() -> None:
         data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         r = data.get("room")
         f = data.get("facing")
-        if isinstance(r, str) and r in ROOM_IDS:
-            _current_room = r
+        rid = _coerce_room_id(r) if r is not None else None
+        if rid is not None and rid in ROOM_IDS:
+            _current_room = rid
         if isinstance(f, list) and len(f) == 2:
             try:
                 ft = (int(f[0]), int(f[1]))
@@ -156,10 +175,11 @@ def get_state() -> tuple[str, tuple[int, int]]:
     return _current_room, _current_facing
 
 
-def set_state(room: str, facing: tuple[int, int]) -> None:
+def set_state(room: str | int, facing: tuple[int, int]) -> None:
     global _current_room, _current_facing
-    if room in ROOM_IDS:
-        _current_room = room
+    rid = _coerce_room_id(room)
+    if rid is not None:
+        _current_room = rid
     if facing in DIRS:
         _current_facing = facing
     save_persisted_state()
@@ -169,7 +189,8 @@ def apply_state_after_dict(sa: dict[str, Any]) -> None:
     """Apply pose from execute_steps state_after and persist."""
     room = sa.get("room")
     fac = sa.get("facing")
-    if not isinstance(room, str) or room not in ROOM_IDS:
+    rid = _coerce_room_id(room) if room is not None else None
+    if rid is None:
         return
     if not isinstance(fac, list) or len(fac) != 2:
         return
@@ -179,7 +200,7 @@ def apply_state_after_dict(sa: dict[str, Any]) -> None:
         return
     if ft not in DIRS:
         return
-    set_state(room, ft)
+    set_state(rid, ft)
 
 
 def world_to_px(x_m: float, y_m: float) -> tuple[float, float]:
@@ -279,13 +300,16 @@ def _sim_base(
     segments: list[dict[str, Any]],
 ) -> dict[str, Any]:
     cw, ch = _canvas_size()
+    mt = _segments_to_motion_timeline(segments)
     d: dict[str, Any] = {
         "scale_px_per_m": PIXELS_PER_METER,
+        "timing": timing_constants(),
         "canvas": {"width": cw, "height": ch},
         "rooms": _room_rects_px(),
         "corridor_rects": _corridor_rects_px(),
         "door_segments": _door_segments_px(),
         "segments": segments,
+        "motion_timeline": mt,
         "path_rooms": path_rooms,
         "robot_start": {"x": robot_start_px[0], "y": robot_start_px[1]},
         "robot_end": {"x": robot_end_px[0], "y": robot_end_px[1]},
@@ -293,6 +317,7 @@ def _sim_base(
     }
     if heading_end is not None:
         d["heading_end_deg"] = heading_end
+    d["robot_context"] = robot_context()
     return d
 
 
@@ -304,7 +329,9 @@ def plan_route(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """
     Returns (steps with command, delay_ms, optional state_after), simulation dict, end_state).
-    state_after is applied on the Pi after each step completes when executing sequentially.
+    Each segment's duration_ms matches the UART delay_ms for that step so sim and hardware can
+    share a timeline. The Pi applies state_after entries after the full plan executes on the
+    bridge (one batched /execute call).
     """
     path = shortest_path(from_room, to_room)
     if path is None:
@@ -312,8 +339,12 @@ def plan_route(
 
     if len(path) < 2:
         steps: list[dict[str, Any]] = []
+        segs: list[dict[str, Any]] = []
         if auto_stop:
             steps.append({"command": "STOPX", "delay_ms": 0})
+            segs.append(
+                {"type": "stop", "duration_ms": 0, "uart_index": len(steps) - 1}
+            )
         rx, ry = world_to_px(POS_M[to_room][0], POS_M[to_room][1])
         sim = _sim_base(
             path,
@@ -321,7 +352,7 @@ def plan_route(
             (rx, ry),
             facing_to_deg(facing),
             None,
-            [{"type": "stop", "duration_ms": 0}] if auto_stop else [],
+            segs,
         )
         return steps, sim, {"room": to_room, "facing": [facing[0], facing[1]]}
 
@@ -354,6 +385,7 @@ def plan_route(
                     "type": "turn",
                     "duration_ms": TURN_90_MS,
                     "command": tc,
+                    "uart_index": len(steps) - 1,
                 }
             )
             face = next_face
@@ -381,6 +413,7 @@ def plan_route(
                 "y0": y0_px,
                 "x1": x1_px,
                 "y1": y1_px,
+                "uart_index": len(steps) - 1,
             }
         )
         x_m, y_m = x1_m, y1_m
@@ -388,7 +421,9 @@ def plan_route(
 
     if auto_stop:
         steps.append({"command": "STOPX", "delay_ms": 0})
-        segments.append({"type": "stop", "duration_ms": 0})
+        segments.append(
+            {"type": "stop", "duration_ms": 0, "uart_index": len(steps) - 1}
+        )
 
     rs = world_to_px(POS_M[from_room][0], POS_M[from_room][1])
     re_ = world_to_px(POS_M[to_room][0], POS_M[to_room][1])
@@ -419,6 +454,71 @@ def facing_to_deg(f: tuple[int, int]) -> float:
     )
 
 
+def facing_label(f: tuple[int, int]) -> str:
+    return {(0, -1): "north", (1, 0): "east", (0, 1): "south", (-1, 0): "west"}.get(
+        f, "unknown"
+    )
+
+
+def robot_context() -> dict[str, Any]:
+    """Snapshot for API / Gemini — always reflects persisted pose."""
+    r, f = get_state()
+    fl = facing_label(f)
+    return {
+        "room": r,
+        "facing_deg": facing_to_deg(f),
+        "facing_vector": [f[0], f[1]],
+        "facing_cardinal": fl,
+        "summary": f"In room {r} (numbered 1–5), facing {fl}.",
+    }
+
+
+def timing_constants() -> dict[str, Any]:
+    return {
+        "robot_speed_mps": ROBOT_SPEED_MPS,
+        "turn_90_ms": TURN_90_MS,
+        "pixels_per_meter": PIXELS_PER_METER,
+    }
+
+
+def _segments_to_motion_timeline(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Client uses this with UART steps: same duration_ms per segment as delay_ms on hardware."""
+    tl: list[dict[str, Any]] = []
+    for seg in segments:
+        t = seg.get("type")
+        ui = seg.get("uart_index")
+        if t == "turn":
+            tl.append(
+                {
+                    "kind": "turn",
+                    "command": seg["command"],
+                    "duration_ms": int(seg["duration_ms"]),
+                    "uart_index": ui,
+                }
+            )
+        elif t == "move":
+            tl.append(
+                {
+                    "kind": "move",
+                    "duration_ms": int(seg["duration_ms"]),
+                    "uart_index": ui,
+                    "x0": seg["x0"],
+                    "y0": seg["y0"],
+                    "x1": seg["x1"],
+                    "y1": seg["y1"],
+                }
+            )
+        elif t == "stop":
+            tl.append(
+                {
+                    "kind": "stop",
+                    "duration_ms": int(seg.get("duration_ms", 0)),
+                    "uart_index": ui,
+                }
+            )
+    return tl
+
+
 def idle_simulation() -> dict[str, Any]:
     r, f = get_state()
     rx, ry = world_to_px(POS_M[r][0], POS_M[r][1])
@@ -435,12 +535,16 @@ def idle_simulation() -> dict[str, Any]:
 def normalize_target_room(raw: Any) -> str | None:
     if raw is None:
         return None
+    coerced = _coerce_room_id(raw)
+    if coerced is not None:
+        return coerced
     s = str(raw).strip().upper()
-    if len(s) == 1 and s in ROOM_IDS:
-        return s
-    m = re.search(r"\b([ABCDE])\b", s)
-    if m and m.group(1) in ROOM_IDS:
+    m = re.search(r"\b([1-5])\b", s)
+    if m:
         return m.group(1)
+    m2 = re.search(r"\b([ABCDE])\b", s)
+    if m2:
+        return LEGACY_LETTER_TO_DIGIT.get(m2.group(1))
     return None
 
 

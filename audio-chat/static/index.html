@@ -11,9 +11,9 @@
       <header class="header">
         <h1>Voice Chat</h1>
         <p class="subtitle">
-          Hold to speak — chat uses the left half of the screen; the live floor plan uses the
-          right half on wide layouts. Five rooms, halls, and multiple doors; navigation at 1 m/s.
-          Sim and hardware run together; pose is saved on the Pi after each step.
+          Hold to speak — with Gemini configured, the model hears your voice directly and plans in
+          one step (otherwise local Whisper + Gemini). Floor plan: five rooms, halls, and doors;
+          sim and hardware stay in sync; pose is saved on the Pi after each run.
         </p>
       </header>
 
@@ -27,8 +27,8 @@
             <canvas id="simCanvas" width="480" height="420" aria-label="Robot simulation"></canvas>
           </div>
           <p class="sim-legend">
-            Rooms open onto the main hall; branch and lower hall reach D and E. Double lines =
-            paired doors. Green arrow = robot heading.
+            Rooms are numbered 1–5 (1–2–3 on top; branch to 4 and 5 below). Double lines = paired
+            doors. Green arrow = robot heading.
           </p>
         </aside>
       </div>
@@ -61,6 +61,6 @@
         </div>
       </footer>
     </div>
-    <script src="/static/app.js?v=20260329"></script>
+    <script src="/static/app.js?v=20260330"></script>
   </body>
 </html>
